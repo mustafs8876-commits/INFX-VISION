@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useRef, useState } from 'react';
 import UiIcon from './UiIcon';
 import type { CSSProperties, MouseEvent } from 'react';
 import * as cocoSsd from '@tensorflow-models/coco-ssd';
@@ -13,8 +13,99 @@ export default function App(){
  useEffect(()=>{refreshDevices();navigator.mediaDevices?.addEventListener('devicechange',refreshDevices);return()=>navigator.mediaDevices?.removeEventListener('devicechange',refreshDevices);},[refreshDevices]);
  const stopCamera=useCallback(()=>{cancelAnimationFrame(raf.current);streamRef.current?.getTracks().forEach(t=>t.stop());streamRef.current=null;if(videoRef.current)videoRef.current.srcObject=null;const canvas=canvasRef.current;const ctx=canvas?.getContext('2d');if(canvas&&ctx)ctx.clearRect(0,0,canvas.width,canvas.height);setRunning(false);setObjects([]);trackerRef.current.reset();},[]);
  const ensureModel=useCallback(async()=>{if(modelRef.current)return;setLoading(true);try{modelRef.current=await cocoSsd.load({base:'lite_mobilenet_v2'});setModelReady(true);}finally{setLoading(false);}},[]);
- const draw=(items:Tracked[],vw:number,vh:number)=>{const canvas=canvasRef.current;if(!canvas)return;const ctx=canvas.getContext('2d');if(!ctx)return;const rect=canvas.getBoundingClientRect();const dpr=Math.min(window.devicePixelRatio||1,2);canvas.width=Math.round(rect.width*dpr);canvas.height=Math.round(rect.height*dpr);ctx.setTransform(canvas.width/vw,0,0,canvas.height/vh,0,0);ctx.clearRect(0,0,vw,vh);items.forEach(o=>{const [x,y,w,h]=o.bbox;ctx.strokeStyle=color;ctx.globalAlpha=opacity/100;ctx.lineWidth=Math.max(2,vw/700);ctx.strokeRect(x,y,w,h);ctx.fillStyle=color;ctx.fillRect(x,y-23,Math.max(112,ctx.measureText(o.class).width+66),22);ctx.globalAlpha=1;ctx.fillStyle='#080910';ctx.font='600 13px ui-monospace, monospace';ctx.fillText(`${o.class.toUpperCase()}  ${Math.round(o.score*100)}%`,x+7,y-8);ctx.fillStyle=color;ctx.fillText(`#${o.id}`,x+w-34,y-8);if(showTrails&&o.trail.length>1){ctx.beginPath();o.trail.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.strokeStyle=color;ctx.globalAlpha=.55;ctx.lineWidth=2;ctx.stroke();ctx.globalAlpha=1;}if(showLabels){ctx.fillStyle='#eaf8ff';ctx.font='11px ui-monospace, monospace';ctx.fillText(`TRACK ${o.id}`,x,y+h+15);}});};
- const loop=useCallback(async()=>{const video=videoRef.current,model=modelRef.current;if(!video||!model||video.readyState<2){raf.current=requestAnimationFrame(loop);return;}const now=performance.now();if(now-lastFrame.current>110&&!busy.current){lastFrame.current=now;busy.current=true;try{const predictions=await model.detect(video);const items=trackerRef.current.update(predictions.filter(p=>p.score>=confidence/100));setObjects(items);draw(items,video.videoWidth,video.videoHeight);fpsFrames.current++;if(now-fpsAt.current>=1000){setFps(Math.round(fpsFrames.current*1000/(now-fpsAt.current)));fpsFrames.current=0;fpsAt.current=now;}}catch(e){console.error(e);}finally{busy.current=false;}}raf.current=requestAnimationFrame(loop);},[confidence,color,opacity,showTrails,showLabels]);
+ const draw=(items:Tracked[],vw:number,vh:number)=>{
+  const canvas=canvasRef.current;
+  if(!canvas)return;
+  const ctx=canvas.getContext('2d');
+  if(!ctx)return;
+  const rect=canvas.getBoundingClientRect();
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  canvas.width=Math.round(rect.width*dpr);
+  canvas.height=Math.round(rect.height*dpr);
+  ctx.setTransform(canvas.width/vw,0,0,canvas.height/vh,0,0);
+  ctx.clearRect(0,0,vw,vh);
+
+  items.forEach(o=>{
+    const [x,y,w,h]=o.bbox;
+    const objectColor=o.category==='vehicle'?'#65aaff':o.category==='person'?'#55e6c1':'#b69aff';
+    ctx.strokeStyle=objectColor;
+    ctx.globalAlpha=opacity/100;
+    ctx.lineWidth=Math.max(2,vw/700);
+    ctx.strokeRect(x,y,w,h);
+
+    ctx.font='600 13px ui-monospace, monospace';
+    const label=`${o.class.toUpperCase()} ${Math.round(o.score*100)}%`;
+    ctx.fillStyle=objectColor;
+    ctx.fillRect(x,y-23,Math.max(112,ctx.measureText(label).width+14),22);
+
+    ctx.globalAlpha=1;
+    ctx.fillStyle='#080910';
+    ctx.fillText(label,x+7,y-8);
+    ctx.fillStyle=objectColor;
+    ctx.fillText(`#${o.id}`,x+w-34,y-8);
+
+    if(showTrails&&o.trail.length>1){
+      ctx.beginPath();
+      o.trail.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
+      ctx.strokeStyle=objectColor;
+      ctx.globalAlpha=.55;
+      ctx.lineWidth=2;
+      ctx.stroke();
+      ctx.globalAlpha=1;
+    }
+
+    if(showLabels){
+      ctx.fillStyle='#eaf8ff';
+      ctx.font='11px ui-monospace, monospace';
+      ctx.fillText(`TRACK ${o.id}`,x,y+h+15);
+    }
+  });
+};
+ const loop=useCallback(async()=>{
+   raf.current=requestAnimationFrame(loop);
+
+   const video=videoRef.current;
+   const model=modelRef.current;
+
+   if(!video||!model||video.readyState<2)return;
+
+   const now=performance.now();
+
+   if(now-lastFrame.current>110&&!busy.current){
+     lastFrame.current=now;
+     busy.current=true;
+
+     try{
+       const predictions=await model.detect(video);
+       const items=trackerRef.current.update(
+         predictions.filter(p=>p.score>=confidence/100)
+       );
+
+       setObjects(items);
+
+       fpsFrames.current++;
+       const completedAt=performance.now();
+
+       if(completedAt-fpsAt.current>=1000){
+         setFps(Math.round(fpsFrames.current*1000/(completedAt-fpsAt.current)));
+         fpsFrames.current=0;
+         fpsAt.current=completedAt;
+       }
+     }catch(e){
+       console.error(e);
+     }finally{
+       busy.current=false;
+     }
+   }
+
+   if(video.videoWidth&&video.videoHeight){
+     draw(
+       trackerRef.current.getPredicted(),
+       video.videoWidth,
+       video.videoHeight
+     );
+   }
+ },[confidence,color,opacity,showTrails,showLabels]);
  const startCamera=async()=>{setError('');try{await ensureModel();const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{deviceId:device?{exact:device}:undefined,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}});streamRef.current=stream;const video=videoRef.current!;video.srcObject=stream;await video.play();setRunning(true);lastFrame.current=0;await refreshDevices();}catch(e){const err=e as DOMException;setError(err.name==='NotAllowedError'?'Доступ к камере запрещён. Разреши камеру в настройках браузера.':err.name==='NotFoundError'?'Камера не найдена. Подключи устройство и повтори попытку.':err.name==='NotReadableError'?'Камера занята другим приложением. Закрой его и повтори.':`Не удалось запустить камеру: ${err.message||'неизвестная ошибка'}`);stopCamera();}};
  useEffect(()=>()=>{cancelAnimationFrame(raf.current);streamRef.current?.getTracks().forEach(t=>t.stop());},[]);
  useEffect(()=>{if(running&&videoRef.current?.videoWidth){draw(objects,videoRef.current.videoWidth,videoRef.current.videoHeight);}},[objects,color,opacity,showTrails,showLabels,running]);
@@ -48,3 +139,5 @@ export default function App(){
 </section>
 <div className="privacy-note"><UiIcon name="shield" size={17} /><div><b>Privacy by design</b><span>Видео обрабатывается локально. Запись и передача потока отключены.</span></div></div><div className="engine-note"><UiIcon name="cpu" size={14} /> POWERED BY TENSORFLOW.JS <span>·</span> THREE.JS</div></aside></section><footer><span>INFX VISION <b>v1.0.0</b></span><span>EXPERIMENTAL COMPUTER VISION INTERFACE</span><span><UiIcon name="help" size={13} /> NO BIOMETRIC IDENTIFICATION</span></footer></main>
 }
+
+
