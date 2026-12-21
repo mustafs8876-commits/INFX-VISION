@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import UiIcon from './UiIcon';
 import type { CSSProperties, MouseEvent } from 'react';
 import * as cocoSsd from '@tensorflow-models/coco-ssd';
@@ -7,7 +7,7 @@ import ThreeOverlay from './ThreeOverlay';
 import { ObjectTracker, type Tracked } from './tracker';
 const COLORS=['#65dcff','#a78bfa','#f4f7ff','#8df0c2','#ffbd70'];
 export default function App(){
- const videoRef=useRef<HTMLVideoElement>(null),canvasRef=useRef<HTMLCanvasElement>(null),streamRef=useRef<MediaStream|null>(null),modelRef=useRef<cocoSsd.ObjectDetection|null>(null),trackerRef=useRef(new ObjectTracker()),busy=useRef(false),raf=useRef(0),lastFrame=useRef(0),fpsFrames=useRef(0),fpsAt=useRef(performance.now());
+ const videoRef=useRef<HTMLVideoElement>(null),canvasRef=useRef<HTMLCanvasElement>(null),inferenceCanvasRef=useRef<HTMLCanvasElement|null>(null),streamRef=useRef<MediaStream|null>(null),modelRef=useRef<cocoSsd.ObjectDetection|null>(null),trackerRef=useRef(new ObjectTracker()),busy=useRef(false),raf=useRef(0),lastFrame=useRef(0),fpsFrames=useRef(0),fpsAt=useRef(performance.now());
  const [running,setRunning]=useState(false),[loading,setLoading]=useState(false),[modelReady,setModelReady]=useState(false),[error,setError]=useState(''),[objects,setObjects]=useState<Tracked[]>([]),[fps,setFps]=useState(0),[mode,setMode]=useState('2D'),[showTrails,setShowTrails]=useState(true),[showLabels,setShowLabels]=useState(true),[confidence,setConfidence]=useState(45),[opacity,setOpacity]=useState(90),[color,setColor]=useState(COLORS[0]),[placements,setPlacements]=useState<Array<{x:number;y:number;kind:string}>>([]),[placementKind,setPlacementKind]=useState('cube'),[selected,setSelected]=useState<number|null>(null),[showSettings,setShowSettings]=useState(true),[landscape,setLandscape]=useState(false);
  const stopCamera=useCallback(()=>{cancelAnimationFrame(raf.current);streamRef.current?.getTracks().forEach(t=>t.stop());streamRef.current=null;if(videoRef.current)videoRef.current.srcObject=null;const canvas=canvasRef.current;const ctx=canvas?.getContext('2d');if(canvas&&ctx)ctx.clearRect(0,0,canvas.width,canvas.height);setRunning(false);setObjects([]);trackerRef.current.reset();},[]);
  const ensureModel=useCallback(async()=>{if(modelRef.current)return;setLoading(true);try{modelRef.current=await cocoSsd.load({base:'lite_mobilenet_v2'});setModelReady(true);}finally{setLoading(false);}},[]);
@@ -18,8 +18,12 @@ export default function App(){
   if(!ctx)return;
   const rect=canvas.getBoundingClientRect();
   const dpr=Math.min(window.devicePixelRatio||1,2);
-  canvas.width=Math.round(rect.width*dpr);
-  canvas.height=Math.round(rect.height*dpr);
+  const targetWidth=Math.round(rect.width*dpr);
+  const targetHeight=Math.round(rect.height*dpr);
+  if(canvas.width!==targetWidth||canvas.height!==targetHeight){
+    canvas.width=targetWidth;
+    canvas.height=targetHeight;
+  }
   ctx.setTransform(canvas.width/vw,0,0,canvas.height/vh,0,0);
   ctx.clearRect(0,0,vw,vh);
 
@@ -60,50 +64,81 @@ export default function App(){
   });
 };
  const loop=useCallback(async()=>{
-   raf.current=requestAnimationFrame(loop);
+    raf.current=requestAnimationFrame(loop);
 
-   const video=videoRef.current;
-   const model=modelRef.current;
+    const video=videoRef.current;
+    const model=modelRef.current;
 
-   if(!video||!model||video.readyState<2)return;
+    if(!video||video.readyState<2||!video.videoWidth||!video.videoHeight)return;
 
-   const now=performance.now();
+    const now=performance.now();
 
-   if(now-lastFrame.current>110&&!busy.current){
-     lastFrame.current=now;
-     busy.current=true;
+    // Считаем частоту отрисовки, а не скорость AI.
+    fpsFrames.current++;
+    if(now-fpsAt.current>=1000){
+      setFps(Math.round(fpsFrames.current*1000/(now-fpsAt.current)));
+      fpsFrames.current=0;
+      fpsAt.current=now;
+    }
 
-     try{
-       const predictions=await model.detect(video);
-       const items=trackerRef.current.update(
-         predictions.filter(p=>p.score>=confidence/100)
-       );
+    // AI работает отдельно от плавной отрисовки.
+    if(model&&now-lastFrame.current>=140&&!busy.current){
+      lastFrame.current=now;
+      busy.current=true;
 
-       setObjects(items);
+      try{
+        const scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight));
+        const inferWidth=Math.max(1,Math.round(video.videoWidth*scale));
+        const inferHeight=Math.max(1,Math.round(video.videoHeight*scale));
 
-       fpsFrames.current++;
-       const completedAt=performance.now();
+        let inferCanvas=inferenceCanvasRef.current;
+        if(!inferCanvas){
+          inferCanvas=document.createElement('canvas');
+          inferenceCanvasRef.current=inferCanvas;
+        }
 
-       if(completedAt-fpsAt.current>=1000){
-         setFps(Math.round(fpsFrames.current*1000/(completedAt-fpsAt.current)));
-         fpsFrames.current=0;
-         fpsAt.current=completedAt;
-       }
-     }catch(e){
-       console.error(e);
-     }finally{
-       busy.current=false;
-     }
-   }
+        if(inferCanvas.width!==inferWidth||inferCanvas.height!==inferHeight){
+          inferCanvas.width=inferWidth;
+          inferCanvas.height=inferHeight;
+        }
 
-   if(video.videoWidth&&video.videoHeight){
-     draw(
-       trackerRef.current.getPredicted(),
-       video.videoWidth,
-       video.videoHeight
-     );
-   }
- },[confidence,color,opacity,showTrails,showLabels]);
+        const inferCtx=inferCanvas.getContext('2d');
+        if(!inferCtx)throw new Error('Не удалось создать AI canvas.');
+
+        inferCtx.drawImage(video,0,0,inferWidth,inferHeight);
+
+        const predictions=await model.detect(inferCanvas,20,confidence/100);
+        const sx=video.videoWidth/inferWidth;
+        const sy=video.videoHeight/inferHeight;
+
+        const scaledPredictions=predictions.map(p=>({
+          ...p,
+          bbox:[
+            p.bbox[0]*sx,
+            p.bbox[1]*sy,
+            p.bbox[2]*sx,
+            p.bbox[3]*sy
+          ] as [number,number,number,number]
+        }));
+
+        const items=trackerRef.current.update(
+          scaledPredictions.filter(p=>p.score>=confidence/100)
+        );
+
+        setObjects(items);
+      }catch(e){
+        console.error('AI detection error:',e);
+      }finally{
+        busy.current=false;
+      }
+    }
+
+    draw(
+      trackerRef.current.getPredicted(),
+      video.videoWidth,
+      video.videoHeight
+    );
+  },[confidence,color,opacity,showTrails,showLabels]);
  const startCamera=async()=>{
    setError('');
    try{
@@ -115,8 +150,8 @@ export default function App(){
        audio:false,
        video:{
          facingMode:{exact:'environment'},
-         width:{ideal:1920},
-         height:{ideal:1080},
+         width:{ideal:1280},
+         height:{ideal:720},
          aspectRatio:{ideal:16/9},
          frameRate:{ideal:30,max:30}
        }
