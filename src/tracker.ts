@@ -28,26 +28,31 @@ export const getCategory = (name: string): ObjectCategory => {
   return 'other';
 };
 
-const center = (b: number[]) => ({
-  x: b[0] + b[2] / 2,
-  y: b[1] + b[3] / 2,
-});
+const shiftBox = (
+  box: [number, number, number, number],
+  vx: number,
+  vy: number,
+  dt: number
+): [number, number, number, number] => [
+  box[0] + vx * dt,
+  box[1] + vy * dt,
+  box[2],
+  box[3],
+];
 
-const shiftBox = (box: number[], vx: number, vy: number, dt: number) =>
-  [
-    box[0] + vx * dt,
-    box[1] + vy * dt,
-    box[2],
-    box[3],
-  ] as [number, number, number, number];
-
-const iou = (a: number[], b: number[]) => {
+const iou = (
+  a: [number, number, number, number],
+  b: [number, number, number, number]
+): number => {
   const x1 = Math.max(a[0], b[0]);
   const y1 = Math.max(a[1], b[1]);
   const x2 = Math.min(a[0] + a[2], b[0] + b[2]);
   const y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+
   const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
-  return inter / (a[2] * a[3] + b[2] * b[3] - inter + 1e-6);
+  const union = a[2] * a[3] + b[2] * b[3] - inter;
+
+  return inter / (union + 1e-6);
 };
 
 export class ObjectTracker {
@@ -56,39 +61,50 @@ export class ObjectTracker {
 
   update(predictions: DetectedObject[]): Tracked[] {
     const now = performance.now();
-    const used = new Set<number>();
+    const used = new Uint8Array(this.previous.length);
+    const current: TrackState[] = [];
 
-    const current: TrackState[] = predictions.map((p) => {
-      const box = p.bbox as [number, number, number, number];
-      const category = getCategory(p.class);
+    for (let pIndex = 0; pIndex < predictions.length; pIndex++) {
+      const prediction = predictions[pIndex];
+      const box = prediction.bbox as [number, number, number, number];
 
       let best = -1;
       let bestScore = 0;
 
-      this.previous.forEach((old, i) => {
-        if (used.has(i) || old.class !== p.class) return;
+      const centerX = box[0] + box[2] * 0.5;
+      const centerY = box[1] + box[3] * 0.5;
+      const scale = Math.max(55, Math.hypot(box[2], box[3]) * 0.9);
+
+      for (let i = 0; i < this.previous.length; i++) {
+        const old = this.previous[i];
+
+        if (used[i] || old.class !== prediction.class) continue;
 
         const dt = Math.min(now - old.updatedAt, 350);
         const predicted = shiftBox(old.bbox, old.vx, old.vy, dt);
+
         const overlap = iou(predicted, box);
-        const a = center(predicted);
-        const b = center(box);
-        const distance = Math.hypot(a.x - b.x, a.y - b.y);
-        const scale = Math.max(55, Math.hypot(box[2], box[3]) * 0.9);
+        const dx = predicted[0] + predicted[2] * 0.5 - centerX;
+        const dy = predicted[1] + predicted[3] * 0.5 - centerY;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        if (distance >= scale * 1.5) continue;
 
         const proximity = Math.max(0, 1 - distance / scale);
         const score = overlap * 0.7 + proximity * 0.3;
 
-        if (distance < scale * 1.5 && score > bestScore) {
+        if (score > bestScore) {
           bestScore = score;
           best = i;
         }
-      });
+      }
 
       if (best >= 0 && bestScore > 0.12) {
-        used.add(best);
+        used[best] = 1;
+
         const old = this.previous[best];
         const dt = Math.max(30, now - old.updatedAt);
+
         const predicted = shiftBox(
           old.bbox,
           old.vx,
@@ -97,56 +113,71 @@ export class ObjectTracker {
         );
 
         const alpha = 0.38;
-        const smoothBox = box.map(
-          (value, i) => predicted[i] * (1 - alpha) + value * alpha
-        ) as [number, number, number, number];
+        const inverseAlpha = 1 - alpha;
 
-        const oldCenter = center(old.bbox);
-        const newCenter = center(box);
-        const measuredVx = (newCenter.x - oldCenter.x) / dt;
-        const measuredVy = (newCenter.y - oldCenter.y) / dt;
-        const c = center(smoothBox);
+        const smoothBox: [number, number, number, number] = [
+          predicted[0] * inverseAlpha + box[0] * alpha,
+          predicted[1] * inverseAlpha + box[1] * alpha,
+          predicted[2] * inverseAlpha + box[2] * alpha,
+          predicted[3] * inverseAlpha + box[3] * alpha,
+        ];
 
-        return {
+        const oldCenterX = old.bbox[0] + old.bbox[2] * 0.5;
+        const oldCenterY = old.bbox[1] + old.bbox[3] * 0.5;
+
+        const measuredVx = (centerX - oldCenterX) / dt;
+        const measuredVy = (centerY - oldCenterY) / dt;
+
+        const trail = old.trail.slice(-29);
+        trail.push({
+          x: smoothBox[0] + smoothBox[2] * 0.5,
+          y: smoothBox[1] + smoothBox[3] * 0.5,
+        });
+
+        current.push({
           id: old.id,
-          class: p.class,
-          category,
-          score: p.score * 0.35 + old.score * 0.65,
+          class: prediction.class,
+          category: getCategory(prediction.class),
+          score: prediction.score * 0.35 + old.score * 0.65,
           bbox: smoothBox,
-          trail: [...old.trail, c].slice(-30),
+          trail,
           vx: old.vx * 0.65 + measuredVx * 0.35,
           vy: old.vy * 0.65 + measuredVy * 0.35,
           updatedAt: now,
           missed: 0,
-        };
+        });
+      } else {
+        current.push({
+          id: this.nextId++,
+          class: prediction.class,
+          category: getCategory(prediction.class),
+          score: prediction.score,
+          bbox: [box[0], box[1], box[2], box[3]],
+          trail: [{
+            x: centerX,
+            y: centerY,
+          }],
+          vx: 0,
+          vy: 0,
+          updatedAt: now,
+          missed: 0,
+        });
       }
+    }
 
-      const c = center(box);
+    for (let i = 0; i < this.previous.length; i++) {
+      if (used[i]) continue;
 
-      return {
-        id: this.nextId++,
-        class: p.class,
-        category,
-        score: p.score,
-        bbox: box,
-        trail: [c],
-        vx: 0,
-        vy: 0,
-        updatedAt: now,
-        missed: 0,
-      };
-    });
+      const old = this.previous[i];
 
-    this.previous.forEach((old, i) => {
-      if (used.has(i)) return;
-      if (now - old.updatedAt > 900) return;
+      if (now - old.updatedAt > 900) continue;
 
       current.push({
         ...old,
         missed: old.missed + 1,
         score: old.score * 0.96,
       });
-    });
+    }
 
     this.previous = current;
     return current;
@@ -154,18 +185,26 @@ export class ObjectTracker {
 
   getPredicted(): Tracked[] {
     const now = performance.now();
+    const result: Tracked[] = [];
 
-    return this.previous
-      .filter((track) => now - track.updatedAt <= 900)
-      .map((track) => ({
+    for (let i = 0; i < this.previous.length; i++) {
+      const track = this.previous[i];
+      const elapsed = now - track.updatedAt;
+
+      if (elapsed > 900) continue;
+
+      result.push({
         ...track,
         bbox: shiftBox(
           track.bbox,
           track.vx,
           track.vy,
-          Math.min(now - track.updatedAt, 350)
+          Math.min(elapsed, 350)
         ),
-      }));
+      });
+    }
+
+    return result;
   }
 
   reset() {

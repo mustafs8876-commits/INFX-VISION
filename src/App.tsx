@@ -7,7 +7,7 @@ import ThreeOverlay from './ThreeOverlay';
 import { ObjectTracker, type Tracked } from './tracker';
 const COLORS=['#65dcff','#a78bfa','#f4f7ff','#8df0c2','#ffbd70'];
 export default function App(){
- const videoRef=useRef<HTMLVideoElement>(null),canvasRef=useRef<HTMLCanvasElement>(null),inferenceCanvasRef=useRef<HTMLCanvasElement|null>(null),streamRef=useRef<MediaStream|null>(null),modelRef=useRef<cocoSsd.ObjectDetection|null>(null),trackerRef=useRef(new ObjectTracker()),busy=useRef(false),raf=useRef(0),lastFrame=useRef(0),fpsFrames=useRef(0),fpsAt=useRef(performance.now());
+ const videoRef=useRef<HTMLVideoElement>(null),canvasRef=useRef<HTMLCanvasElement>(null),inferenceCanvasRef=useRef<HTMLCanvasElement|null>(null),streamRef=useRef<MediaStream|null>(null),modelRef=useRef<cocoSsd.ObjectDetection|null>(null),trackerRef=useRef(new ObjectTracker()),busy=useRef(false),raf=useRef(0),lastFrame=useRef(0),fpsFrames=useRef(0),fpsAt=useRef(performance.now()),renderAt=useRef(0);
  const [running,setRunning]=useState(false),[loading,setLoading]=useState(false),[modelReady,setModelReady]=useState(false),[error,setError]=useState(''),[objects,setObjects]=useState<Tracked[]>([]),[fps,setFps]=useState(0),[mode,setMode]=useState('2D'),[showTrails,setShowTrails]=useState(true),[showLabels,setShowLabels]=useState(true),[confidence,setConfidence]=useState(45),[opacity,setOpacity]=useState(90),[color,setColor]=useState(COLORS[0]),[placements,setPlacements]=useState<Array<{x:number;y:number;kind:string}>>([]),[placementKind,setPlacementKind]=useState('cube'),[selected,setSelected]=useState<number|null>(null),[showSettings,setShowSettings]=useState(true),[landscape,setLandscape]=useState(false);
  const stopCamera=useCallback(()=>{cancelAnimationFrame(raf.current);streamRef.current?.getTracks().forEach(t=>t.stop());streamRef.current=null;if(videoRef.current)videoRef.current.srcObject=null;const canvas=canvasRef.current;const ctx=canvas?.getContext('2d');if(canvas&&ctx)ctx.clearRect(0,0,canvas.width,canvas.height);setRunning(false);setObjects([]);trackerRef.current.reset();},[]);
  const ensureModel=useCallback(async()=>{if(modelRef.current)return;setLoading(true);try{modelRef.current=await cocoSsd.load({base:'lite_mobilenet_v2'});setModelReady(true);}finally{setLoading(false);}},[]);
@@ -17,7 +17,7 @@ export default function App(){
   const ctx=canvas.getContext('2d');
   if(!ctx)return;
   const rect=canvas.getBoundingClientRect();
-  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const dpr=Math.min(window.devicePixelRatio||1,1.5);
   const targetWidth=Math.round(rect.width*dpr);
   const targetHeight=Math.round(rect.height*dpr);
   if(canvas.width!==targetWidth||canvas.height!==targetHeight){
@@ -73,12 +73,17 @@ export default function App(){
 
     const now=performance.now();
 
-    // Считаем частоту отрисовки, а не скорость AI.
-    fpsFrames.current++;
-    if(now-fpsAt.current>=1000){
-      setFps(Math.round(fpsFrames.current*1000/(now-fpsAt.current)));
-      fpsFrames.current=0;
-      fpsAt.current=now;
+    // Ограничиваем отрисовку максимум 50 FPS.
+    const shouldRender=now-renderAt.current>=20;
+
+    if(shouldRender){
+      renderAt.current=now;
+      fpsFrames.current++;
+      if(now-fpsAt.current>=1000){
+        setFps(Math.round(fpsFrames.current*1000/(now-fpsAt.current)));
+        fpsFrames.current=0;
+        fpsAt.current=now;
+      }
     }
 
     // AI работает отдельно от плавной отрисовки.
@@ -132,12 +137,13 @@ export default function App(){
         busy.current=false;
       }
     }
-
-    draw(
-      trackerRef.current.getPredicted(),
-      video.videoWidth,
-      video.videoHeight
-    );
+    if(shouldRender){
+      draw(
+        trackerRef.current.getPredicted(),
+        video.videoWidth,
+        video.videoHeight
+      );
+    }
   },[confidence,color,opacity,showTrails,showLabels]);
  const startCamera=async()=>{
    setError('');
@@ -209,9 +215,3 @@ export default function App(){
  <section className="panel detected-panel"><div className="panel-head"><div><div className="eyebrow">LIVE ANALYSIS</div><h2>Detected objects <span className="count-pill">{objects.length}</span></h2></div><UiIcon name="scan" size={17} /></div><div className="object-list">{objects.length===0?<div className="no-objects"><div className="no-objects-icon"><UiIcon name="scan" size={22} /></div><b>No targets detected</b><span>{running?'Move an object into the camera view.':'Start camera to begin scanning.'}</span></div>:objects.slice().sort((a,b)=>b.score-a.score).map(o=><button key={o.id} className={`object-item ${selected===o.id?'selected':''}`} onClick={()=>setSelected(selected===o.id?null:o.id)}><span className="object-icon"><UiIcon name="crosshair" size={16} /></span><span className="object-info"><b>{o.class}</b><small>TRACK ID · #{o.id}</small></span><span className="object-score">{Math.round(o.score*100)}%</span></button>)}</div>{active&&<div className="selected-detail"><div className="eyebrow">SELECTED TARGET #{active.id}</div><div className="detail-grid"><span>CLASS<b>{active.class}</b></span><span>CONFIDENCE<b>{(active.score*100).toFixed(1)}%</b></span><span>TRACK POINTS<b>{active.trail.length}</b></span><span>DEPTH<b>NOT AVAILABLE</b></span></div></div>}</section>
 <div className="privacy-note"><UiIcon name="shield" size={17} /><div><b>Privacy by design</b><span>Видео обрабатывается локально. Запись и передача потока отключены.</span></div></div><div className="engine-note"><UiIcon name="cpu" size={14} /> POWERED BY TENSORFLOW.JS <span>·</span> THREE.JS</div></aside></section><footer><span>INFX VISION <b>v1.0.0</b></span><span>EXPERIMENTAL COMPUTER VISION INTERFACE</span><span><UiIcon name="help" size={13} /> NO BIOMETRIC IDENTIFICATION</span></footer></main>
 }
-
-
-
-
-
-
